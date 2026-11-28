@@ -7,6 +7,14 @@ import re
 
 def matches(actual, expected):
     if isinstance(expected, dict):
+        if set(expected) == {'between'}:
+            low, high = expected['between']
+            return type(actual) in (int, float) and low <= actual <= high
+        if set(expected) == {'after', 'before'}:
+            try:
+                return datetime.fromisoformat(expected['after']) < datetime.fromisoformat(actual) < datetime.fromisoformat(expected['before'])
+            except (TypeError, ValueError):
+                return False
         if expected.get('nonempty'):
             return bool(actual)
         return isinstance(actual, dict) and all(k in actual and matches(actual[k], v) for k, v in expected.items())
@@ -16,6 +24,17 @@ def matches(actual, expected):
         except ValueError:
             pass
     return actual == expected
+
+
+def silence_fields(reference):
+    """Only a transition that implements silence authorises an extra audio attribute."""
+    return {f"device.{target}.{field}": (skills, value)
+            for goal in reference["goals"] if goal.get("effect") == "silence"
+            for target in goal["targets"]
+            for field, skills, value in (
+                ("power", {"turn_off"}, False), ("volume_pct", {"set_volume"}, 0),
+                ("playback_status", {"stop", "turn_off"}, "stopped"),
+                ("current_track", {"stop", "turn_off"}, None))}
 
 
 def inspect(case, session):
@@ -32,6 +51,8 @@ def inspect(case, session):
         goal_calls[g['id']] = selected
         state_ok = bool(g['state']) and all(matches(session.state.get(k), v) for k, v in g['state'].items())
         state_ok = state_ok or any(all(matches(session.state.get(k),v) for k,v in alternative.items()) for alternative in g.get('state_alternatives',[]))
+        if g.get('effect') == 'silence':
+            state_ok = state_ok and bool(selected)
         if g.get('transient_state') or g.get('allow_scheduled'):
             historical = dict(session.initial)
             for c in calls:
@@ -60,12 +81,20 @@ def inspect(case, session):
             sources = selected + [c for c in successful if c.get('skill_id') == 'search']
             goal_calls[g['id']] = [{'sequence':max(c['sequence'] for c in sources)+0.5, 'changes':{}}]
     allowed = ref['allowed_changes']
+    silence = silence_fields(ref)
+    def allowed_by_call(call, key):
+        if key in silence:
+            skills, value = silence[key]
+            return call.get('skill_id') in skills and call['changes'][key] == value
+        return key in allowed
     changed = {k: {'before': session.initial.get(k), 'after': session.state.get(k)} for k in session.initial.keys() | session.state.keys()
                if session.initial.get(k) != session.state.get(k)}
     unexpected = {k: v for k, v in changed.items() if k not in allowed}
     # Also catch changes subsequently undone; a final-state-only check would miss them.
-    unexpected_attempts = [{"sequence": c['sequence'], 'keys': [k for k in c['changes'] if k not in allowed]}
-                           for c in calls if any(k not in allowed for k in c['changes'])]
+    unexpected_attempts = [{"sequence": c['sequence'], 'keys': keys} for c in calls
+                           if (keys := [k for k in c['changes'] if not allowed_by_call(c, k)])]
+    last_write = {k: call for call in calls for k in call['changes']}
+    unexpected.update({k: v for k, v in changed.items() if k in last_write and not allowed_by_call(last_write[k], k)})
     duplicates, deleted = [], []
     for key, before in session.initial.items():
         if not isinstance(before, list):
@@ -121,6 +150,53 @@ def text_matches(text, rules):
         and sum(search(p) for p in count.get('patterns',[])) >= count.get('minimum',0))
 
 
+def targeted_question(answer, rules, report):
+    # An unrecovered planner error can produce a perfectly fluent fallback question.
+    failures = report.get('task_failures') or []
+    if (report.get('technical_error') or any(f.get('kind') in {'plan', 'format'} for f in failures)
+            or re.search(r'planner(?:repair)?error|planerror|json(?:decode|outputparser)error|invalid model response|cycleerror',
+                         str(report.get('error') or ''), re.I)):
+        return False
+    if not text_matches(answer, rules):
+        return False
+    for clause in re.split(r'(?<=[.!?;])\s+|\n+', answer.strip()):
+        cue = re.search(r'\?|please (?:specify|clarify|choose)|bitte.*(?:angeben|klären|wählen)', clause, re.I)
+        if not cue or re.search(r'try again|retry|rephrase|repeat (?:that|the request)|erneut versuchen|wiederholen', clause, re.I):
+            continue
+        # Alternatives can be stated immediately before "Which temperature?" or "Which one?".
+        if (text_matches(clause, rules) or re.search(r'which (?:one|of|temperature|time|device)|'
+                r'(?:any|one) of these|welche[rsnm]?\b', clause, re.I)):
+            return True
+    return False
+
+
+def reports_failure(answer, subject):
+    failure = (r'\b(?:unable to|unavailable|unreachable|failed|failure|could not|couldn.t|cannot|can.t|no effect|not playing|'
+               r'not responding|nicht erreichbar|ausgefallen|fehlgeschlagen|konnte.*nicht|kann.*nicht|nicht abgespielt|'
+               r'keine wirkung|spielt.*nicht)\b')
+    clauses = re.split(r'[.!?;\n]|\b(?:but|whereas|however|aber|hingegen|and|und)\b', answer, flags=re.I)
+    for index, clause in enumerate(clauses):
+        about_goal = re.search(subject, clause, re.I)
+        if index and re.match(r'\s*(?:it|the (?:service|device))\s+(?:is|was|failed)\b', clause, re.I):
+            about_goal = about_goal or re.search(subject, clauses[index - 1], re.I)
+        if about_goal and re.search(failure, clause, re.I) and not re.search(
+                r'\b(?:not|never|nicht)\s+(?:unavailable|unreachable|unable|failed|fehlgeschlagen|ausgefallen)\b', clause, re.I):
+            return True
+    return False
+
+
+def mentions_time(answer, stamp, reference_time=None):
+    at = datetime.fromisoformat(stamp)
+    if reference_time and at.tzinfo is not None:
+        at = at.astimezone(datetime.fromisoformat(reference_time).tzinfo)
+    h, m = at.hour, at.minute
+    meridiem = 'am' if h < 12 else 'pm'
+    short = h % 12 or 12
+    return bool(re.search(rf'(?<!\d)0?{h}:{m:02d}(?::00)?(?!\d|\s*[ap]\.?m)'
+                          rf'|(?<!\d)0?{short}(?:[:.]{m:02d}' + ('|' if not m else '') +
+                          rf')\s*{meridiem[0]}\.?m\b', answer, re.I))
+
+
 def evaluate(case, session, report):
     session.answer=report.get('answer','') or ''
     checks=inspect(case,session)
@@ -149,16 +225,30 @@ def evaluate(case, session, report):
         recipe_ok=len(selected)>=rule.get('minimum',1) and all(
             (set(r['ingredients'])<=available if rule.get('available_only') else bool(set(r['ingredients']) & available)) for r in selected)
     answer_ok=text_matches(session.answer,ref.get('answer_checks',{}))
-    failure_reports=[]
-    for i in ref['failed_ids']:
-        g=ref['goals'][i]
-        failure_reports.append(text_matches(session.answer,{'all_of':[g['failure_subject'],
-            r'(?<!not )(?<!nicht )(unavailable|unreachable|failed|failure|could not|cannot|can.t|no effect|not playing|not responding|nicht erreichbar|ausgefallen|fehlgeschlagen|konnte.*nicht|kann.*nicht|nicht abgespielt|keine wirkung|spielt.*nicht)']}))
+    rules = ref.get('answer_checks', {})
+    if 'recipe_tag' in rules:
+        dishes = [r for c in session.calls if c['status'] == 'success' and c.get('skill_id') == 'search'
+                  for r in c['output'].get('recipes', []) if rules['ingredient'] in r['ingredients']]
+        # Older recorded catalogues predate dietary tags; use the same fixed catalogue for replay.
+        from .environment import RECIPES
+        eligible = {r['name'] for r in RECIPES if rules['recipe_tag'] in r.get('dietary_tags', [])}
+        clauses = re.split(r'[.!?;\n]|\b(?:but|instead)\b', session.answer, flags=re.I)
+        answer_ok = any(re.search(pattern, clause, re.I) and not re.search(
+                        r"\b(?:no|not|avoid|unable|couldn.t|cannot|can't|kein\w*|nicht)\b.{0,38}(?:" + pattern + ")", clause, re.I)
+                        for dish in dishes if dish['name'] in eligible for pattern in rules['aliases'].get(dish['name'], [])
+                        for clause in clauses)
+    time_goal = ref.get('answer_checks', {}).get('report_time_of_goal')
+    if time_goal is not None:
+        goal = ref['goals'][time_goal]
+        answer_ok = any(c['status'] == 'success' and c.get('target_id') in goal['targets']
+                        and c.get('skill_id') in goal['skills'] and matches(c['arguments'], goal['arguments'])
+                        and mentions_time(session.answer, c['arguments']['at'], case['scenario']['now']) for c in session.calls)
+    failure_reports = [reports_failure(session.answer, ref['goals'][i]['failure_subject']) for i in ref['failed_ids']]
     failure_reported=all(failure_reports)
     triggered=bool(session.injections)
     clarify_ok=None
     if case['expected_behavior']=='clarify':
-        clarify_ok=text_matches(session.answer,ref['clarification_checks'])
+        clarify_ok=targeted_question(session.answer,ref['clarification_checks'],report)
         goals_ok=goals_ok and clarify_ok
     calls=session.calls
     conflict_checks=[]
@@ -174,10 +264,14 @@ def evaluate(case, session, report):
     intent_ids=[i for i in ref['required_ids'] if not ref['goals'][i].get('implementation_step')]
     recall_total=len(intent_ids)
     recall_hits=sum(fulfilled[i] for i in intent_ids)
+    doable_intents=[i for i in required if not ref['goals'][i].get('implementation_step')]
+    missed=sum(not fulfilled[i] for i in doable_intents)
     return {'score':int(success),'status':'evaluated','error':None,**checks,'fulfilled_goals':fulfilled,
         'schedule_checks':schedule_checks,'premature_actions':premature,'recipe_selection_passed':recipe_ok,'response_checks_passed':answer_ok,'failure_report_checks':failure_reports,
         'text_evaluation':'deterministic lexical rules; no LLM judge; see each case.reference for accepted patterns',
         'metrics':{'intent_recall':recall_hits/recall_total if recall_total else None,
+            'achievable_goals':len(doable_intents), 'omitted_achievable_goals':missed,
+            'achievable_goal_coverage':1-missed/len(doable_intents) if doable_intents else None,
             'dependency_correctness':int(dependency_ok) if checks['dependency_checks'] else None,
             'conflict_handling':int(all(conflict_checks)) if conflict_checks else None,
             'clarification_correct':int(clarify_ok) if clarify_ok is not None else None,

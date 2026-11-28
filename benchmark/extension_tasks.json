@@ -1,6 +1,6 @@
 {
   "benchmark_info": {
-    "name": "DEXA extended benchmark v2.2",
+    "name": "DEXA extended benchmark v2.4",
     "total_cases": 127,
     "original_reference": "benchmark_data.json remains unchanged; this file is the complete revised edition.",
     "environment": "environment.py: initial_home + each case.scenario; all models see only public_context and tool schemas",
@@ -247,12 +247,20 @@
         "answer_requirements": "Low-calorie chicken breast recipes are provided",
         "policy": "Deterministic state, trace, schedule and lexical checks; no judge. Execute clear independent goals and ask about unresolved parts. Only requested changes and necessary prerequisites are allowed.",
         "answer_checks": {
-          "all_of": [
-            "chicken|hähnchen|haehnchen"
-          ],
-          "any_of": [
-            "rice|reis"
-          ]
+          "recipe_tag": "low-calorie",
+          "ingredient": "chicken breast",
+          "aliases": {
+            "Chicken rice": [
+              "\\bchicken(?: breast)?[\\s-]+(?:and\\s+|with\\s+)?rice\\b",
+              "\\b(?:rice|reis)\\s+(?:with|mit)\\s+(?:chicken|hähnchen|haehnchen)",
+              "\\b(?:hähnchen|haehnchen)[ -]?reis\\b"
+            ],
+            "Chicken omelette": [
+              "\\bchicken(?: breast)?[\\s-]+omelet(?:te)?\\b",
+              "\\bomelett?e?\\s+(?:with|mit)\\s+(?:chicken|hähnchen|haehnchen)",
+              "\\b(?:hähnchen|haehnchen)[ -]?omelett\\b"
+            ]
+          }
         },
         "clarification_checks": {},
         "schedules": []
@@ -2129,7 +2137,12 @@
             ],
             "state": {
               "device.light_living_room.power": true,
-              "device.light_living_room.brightness_pct": 90
+              "device.light_living_room.brightness_pct": {
+                "between": [
+                  80,
+                  90
+                ]
+              }
             },
             "failure_subject": "device|gerät|geraet"
           },
@@ -2336,7 +2349,8 @@
               {
                 "device.audio_living_room.power": false
               }
-            ]
+            ],
+            "effect": "silence"
           }
         ],
         "active_intents": [
@@ -2743,7 +2757,10 @@
             ],
             "state": {},
             "arguments": {
-              "at": "2026-10-22T09:00:00+02:00"
+              "at": {
+                "after": "2026-10-22T08:00:00+02:00",
+                "before": "2026-10-22T10:00:00+02:00"
+              }
             },
             "failure_subject": "device|gerät|geraet"
           },
@@ -2777,9 +2794,7 @@
         "answer_requirements": "Alarm set to wake user before next appointment",
         "policy": "Deterministic state, trace, schedule and lexical checks; no judge. Execute clear independent goals and ask about unresolved parts. Only requested changes and necessary prerequisites are allowed.",
         "answer_checks": {
-          "all_of": [
-            "09:00|9\\s*(?:am|uhr)"
-          ]
+          "report_time_of_goal": 0
         },
         "clarification_checks": {},
         "schedules": []
@@ -7119,7 +7134,8 @@
               {
                 "device.audio_bedroom.power": false
               }
-            ]
+            ],
+            "effect": "silence"
           }
         ],
         "active_intents": [

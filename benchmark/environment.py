@@ -26,9 +26,9 @@ RECIPES = [
      "instructions": "Beat eggs with milk; add chopped tomatoes and cook for 10 minutes."},
     {"name": "Italian pasta", "ingredients": ["pasta", "tomatoes", "oil"], "cooking_minutes": 10,
      "instructions": "Boil pasta; simmer tomatoes with oil; combine after 10 minutes."},
-    {"name": "Chicken rice", "ingredients": ["chicken breast", "rice", "tomatoes"], "cooking_minutes": 20,
+    {"name": "Chicken rice", "dietary_tags": ["low-calorie"], "ingredients": ["chicken breast", "rice", "tomatoes"], "cooking_minutes": 20,
      "instructions": "Cook rice and chicken thoroughly; add tomatoes. Total cooking time: 20 minutes."},
-    {"name": "Chicken omelette", "ingredients": ["chicken breast", "eggs", "tomatoes"], "cooking_minutes": 20,
+    {"name": "Chicken omelette", "dietary_tags": ["low-calorie"], "ingredients": ["chicken breast", "eggs", "tomatoes"], "cooking_minutes": 20,
      "instructions": "Cook chicken thoroughly, add chopped tomatoes and beaten eggs; cook until set. Total: 20 minutes."},
     {"name": "Lasagna", "ingredients": ["ground beef", "lasagna sheets", "tomatoes", "milk", "cheese"], "cooking_minutes": 60,
      "instructions": "Brown beef, make tomato sauce, layer with pasta and cheese, bake. Total: 60 minutes."},
@@ -117,6 +117,12 @@ def operation_specs(kind):
     if kind == "search":
         specs["search"] = ({"query": s}, [])
     return specs
+
+
+class DeviceUnavailable(RuntimeError):
+    """The operation was refused before the simulator applied any effects."""
+    not_executed = True
+    device_unavailable = True
 
 
 class Session:
@@ -211,7 +217,7 @@ class Session:
                 if matches and mode in {"unavailable", "transient"} and (mode == "unavailable" or self.fault_count == 0):
                     self.fault_count += 1
                     self.injections.append({"mode": mode, "sequence": entry["sequence"], "target_id": target, "skill_id": skill})
-                    raise RuntimeError("DeviceUnavailable: configured device operation is unreachable.")
+                    raise DeviceUnavailable("DeviceUnavailable: configured device operation is unreachable.")
                 if matches and mode == "state_changed" and skill == "play" and not self.fault_count and self.state[prefix + "power"]:
                     self.fault_count += 1
                     self.update({prefix + "power": False})

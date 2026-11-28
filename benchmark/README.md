@@ -75,6 +75,21 @@ Independent external benchmarks retain their native environments/evaluators.
 
 ## Automatic evaluation
 
+Version 2.3 accepts catalogue-backed low-calorie chicken dishes in `simple_03`,
+80–90% brightness in `moderate_08`, and a reported alarm time strictly between
+08:00 and the observed 10:00 appointment in `moderate_16`. The calendar read must
+precede the alarm. Generic retry questions and unrecovered planning errors do
+not fulfil a clarification goal. Permanent failures require a report about the
+affected goal. Use the evaluator version when comparing runs.
+
+Version 2.4 checks silence through zero volume, stopped playback or power-off.
+The permitted audio attributes depend on the operation and its recorded effect.
+Reports include coverage of achievable goals, changes outside the requested
+effects, tool and model usage, and elapsed time. `complexity_estimate` uses
+only the request and public context. Its eight heuristic estimates are compared
+with the reference vector in the run summary using agreement and mean absolute
+error.
+
 Every extended case receives the same result structure, including inherited cases.
 There is no manual Complete/Partial/Failed step and no LLM judge. Each result has
 an automatic binary `evaluation.score` and the individual checks explaining it.

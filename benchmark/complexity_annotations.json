@@ -441,7 +441,7 @@
         1
       ],
       "conditions": [],
-      "ambiguity_reason": "Public current room, bright-light preference (90%) and relative warming increment (21+2 C) resolve the implicit request."
+      "ambiguity_reason": "The public room, relative brightness increase (60+20), bright preset (90%) and warming increment (21+2 C) resolve the request."
     },
     "moderate_09": {
       "deps": [],
@@ -577,7 +577,7 @@
         1
       ],
       "conditions": [],
-      "ambiguity_reason": "The next appointment is obtained from the calendar; the public reminder lead of 60 minutes fixes the alarm."
+      "ambiguity_reason": "The next appointment is obtained from the calendar. The saved reminder lead gives one valid wake-up time before that appointment."
     },
     "moderate_17": {
       "deps": [

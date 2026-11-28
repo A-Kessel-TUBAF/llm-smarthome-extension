@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import re
 import sys
 
 FEATURES = ['intents', 'devices', 'graph_depth', 'graph_width', 'ambiguity',
@@ -43,6 +44,54 @@ def complexity(case, ann=None):
     return dict(zip(FEATURES, [intents, len(devices),
         max(graph.values(), default=1), max(Counter(graph.values()).values(), default=1), ambiguity,
         len(ann['temporal']), len(ann['spatial']), len(ann['conflicts'])]))
+
+
+def estimate(request, public):
+    """Deterministic text heuristic based on the request and public room/device catalogue."""
+    aliases = {"light": r"lights?|lighting", "thermostat": r"thermostat|temperature|heat",
+               "audio": r"music|speaker|audio|sound", "display": r"tv|display|screen",
+               "fridge": r"fridge|refrigerator|inventory", "calendar": r"calendar|appointment|schedule",
+               "clock": r"clock|timer|alarm|stopwatch", "search": r"weather|forecast|search"}
+    text = request.casefold()
+    rooms = {key: room["name"].casefold() for key, room in public["rooms"].items()}
+    locations = {key for key, name in rooms.items() if re.search(r'\b' + re.escape(name) + r'\b', text)}
+    preferences = public.get("preferences", {})
+    clauses = re.split(r'\s+(?:and\s+then|then|otherwise|and(?=\s+(?:set|turn|show|play|start|stop|check|find|add|read|tell|open|close)\b))\s+|[.!?;](?=\s|$)\s*', text)
+    clauses = [clause for clause in clauses if clause.strip()]
+    edges, targets, polarity = [], set(), defaultdict(set)
+    ambiguity = 0
+    for index, clause in enumerate(clauses):
+        if index and (re.search(r'\b(?:then|before|after|when|using|otherwise)\b', text)
+                      and not re.search(r'\b(?:in parallel|independently)\b', text)):
+            edges.append((index - 1, index))
+        for kind, words in aliases.items():
+            if not re.search(r'\b(?:' + words + r')\b', clause):
+                continue
+            candidates = {key: e for key, e in public["entities"].items() if e["type"] == kind}
+            named_rooms = {key for key in locations if rooms[key] in clause}
+            if named_rooms and any(e.get("room_id") for e in candidates.values()):
+                candidates = {key: e for key, e in candidates.items() if e.get("room_id") in named_rooms}
+            if len(candidates) > 1 and not re.search(r'\b(?:all|every|both)\b', clause):
+                default = preferences.get("default_devices", {}).get(kind)
+                if default in candidates and not named_rooms:
+                    candidates = {default: candidates[default]}
+                    ambiguity = max(ambiguity, 1)
+                else:
+                    candidates = {}
+                    ambiguity = 2
+            targets.update(candidates)
+            setting = re.search(r'\b(?:turn|switch)\b.*?\b(on|off)\b', clause)
+            if setting:
+                for key in candidates:
+                    polarity[key].add(setting[1])
+    if not targets and clauses:
+        ambiguity = 2
+    graph = levels(range(len(clauses)), edges)
+    temporal = re.findall(r'\b(?:before|after|until|today|tomorrow|tonight|morning|evening|\d+\s+(?:minutes?|hours?)|\d{1,2}:\d{2})\b', text)
+    conflicts = sum(len(values) > 1 for values in polarity.values()) if not edges else 0
+    return dict(zip(FEATURES, (len(clauses), len(targets), max(graph.values(), default=0),
+                              max(Counter(graph.values()).values(), default=0), ambiguity,
+                              len(temporal), len(locations), conflicts)))
 
 
 def load():
