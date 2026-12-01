@@ -1495,6 +1495,7 @@ def _agent(state, agent):
         "CountdownTime with its timestamp; use cycle_duration for simultaneous completion. Check deadlines before writes. "
         "Put evidenced unsupported clauses in rejected_requests with request and reason. Format/tool errors are execution failures. "
         "For missing data only, return actions=[] and one collaboration_request when allowed. After help complete the goal. "
+        "If task.help_declined is set, complete the goal without that help or set replan_required. "
         "During repair retain confirmed effects. Set replan_required with reason if cross-agent routing must change.")
     prompt_state = state
     scope = task.get("scope") or [r["arguments"][key] for r in task["goal"]["requirements"]
@@ -1662,7 +1663,12 @@ def plan_agents(state):
                                goto="task_planner")
             task["terminal"] = True
             if task.get("parent"):
-                tasks[task["parent"]].update(status="failed", error="Informationsbeschaffung fehlgeschlagen.")
+                # A declined help request does not fail the requester: it continues with its own goal.
+                own = [f'{t["task_id"]}: {t["action"]}' for t in tasks.values()
+                       if t["agent_id"] == task["agent_id"] and not t.get("parent")]
+                tasks[task["parent"]].update(status="pending", help_done=True, help_declined=(
+                    f'{task["agent_id"]} did not help ({task.get("error") or "no result"}). Helpers only provide '
+                    'information.' + (f' Its own tasks in this plan: {"; ".join(own)}.' if own else '')))
             continue
         task.update(status="pending", repairs=task.get("repairs", 0) + 1,
                     generation=task.get("generation", 0) + 1)
